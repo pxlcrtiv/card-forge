@@ -9,9 +9,11 @@ signature and returns the count alone.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
-from card_forge.cli import FIXTURES, load_config
 from card_forge.core import (
     Basis,
     Estimate,
@@ -20,10 +22,17 @@ from card_forge.core import (
     facts_from,
 )
 
-BERT = load_config(FIXTURES / "bert-tiny-config.json")
-GPT2 = load_config(FIXTURES / "gpt2-tiny-config.json")
-WHISPER = load_config(FIXTURES / "whisper-tiny-config.json")
-CLIP = load_config(FIXTURES / "clip-tiny-config.json")
+FIXTURE_DIR = Path(__file__).resolve().parents[1] / "card_forge" / "data" / "fixtures"
+
+
+def load_fixture(name: str) -> dict:
+    return json.loads((FIXTURE_DIR / name).read_text(encoding="utf-8"))
+
+
+BERT = load_fixture("bert-tiny-config.json")
+GPT2 = load_fixture("gpt2-tiny-config.json")
+WHISPER = load_fixture("whisper-tiny-config.json")
+CLIP = load_fixture("clip-tiny-config.json")
 
 
 def test_estimate_bert_tiny_returns_formula_basis():
@@ -64,6 +73,43 @@ def test_estimate_whisper_without_vocab_size_is_defaulted():
     assert found.basis is Basis.FORMULA_DEFAULTS
 
 
+def test_estimate_whisper_zero_mel_bins_is_not_defaulted():
+    # 0 is a present value, so it is used as-is; only a missing key falls
+    # back to the documented 80-bin default. Pins the difference between
+    # "missing" and "zero" in the mel-bin lookup.
+    cfg = dict(WHISPER)
+    cfg["num_mel_bins"] = 0
+    assert estimate(cfg) == Estimate(12 * 384 * 384 * 8 + 51865 * 384, Basis.FORMULA)
+
+
+def test_estimate_whisper_zero_vocab_uses_documented_default():
+    # The vocab fallback is truthiness-based, so an explicit 0 still takes
+    # the default. Both this and the mel-bin test above pin the asymmetry.
+    cfg = dict(WHISPER)
+    cfg["vocab_size"] = 0
+    assert estimate(cfg) == Estimate(12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384, Basis.FORMULA_DEFAULTS)
+
+
+def test_estimate_whisper_decoder_falls_back_to_encoder_layers():
+    # With decoder_layers absent the decoder reuses the encoder's layer
+    # count, not the top-level num_hidden_layers. Pins the fallback target.
+    cfg = dict(WHISPER)
+    cfg["num_hidden_layers"] = 8
+    cfg["encoder_layers"] = 4
+    cfg.pop("decoder_layers")
+    assert estimate(cfg) == Estimate(12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384, Basis.FORMULA)
+
+
+def test_estimate_clip_vocab_term_uses_text_hidden():
+    # The embedding term is multiplied by the *text* hidden size, not the
+    # vision one; the two differ in this config so a swap changes the count.
+    cfg = json.loads(json.dumps(CLIP))
+    cfg["vision_config"]["hidden_size"] = 32
+    cfg["text_config"]["hidden_size"] = 64
+    expected = 12 * 32 * 32 * 2 + 12 * 64 * 64 * 2 + 30522 * 64
+    assert estimate(cfg) == Estimate(expected, Basis.FORMULA)
+
+
 def test_estimate_clip_reads_subconfigs_not_top_level_geometry():
     # The CLIP rule must read vision_config/text_config explicitly; a generic
     # nested walk would pick up top-level keys if a config happens to carry
@@ -87,8 +133,14 @@ def test_estimate_without_geometry_returns_none():
     assert estimate(cfg) is None
 
 
-def test_estimate_is_deterministic():
-    assert estimate(WHISPER) == estimate(WHISPER)
+def test_estimate_is_pure_does_not_alias_the_input():
+    # The result is computed once and returned by value; mutating the config
+    # afterwards must not change it.
+    cfg = dict(WHISPER)
+    found = estimate(cfg)
+    cfg["hidden_size"] = 1
+    cfg["num_mel_bins"] = 0
+    assert found == Estimate(12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384, Basis.FORMULA)
 
 
 @pytest.mark.parametrize(
