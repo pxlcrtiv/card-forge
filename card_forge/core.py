@@ -7,8 +7,11 @@ same card bytes out.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
+from typing import Any
 
 # arch -> (task, recommended metrics, usage snippet, limitation text)
 ARCH_TASKS: dict[str, tuple[str, str, str, str]] = {
@@ -131,6 +134,21 @@ class Checklist:
     missing: list[str] = field(default_factory=list)
 
 
+class Basis(str, Enum):
+    """How a parameter count was derived."""
+
+    FORMULA = "formula"
+    FORMULA_DEFAULTS = "formula with documented defaults"
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """A parameter count and the basis for it."""
+
+    count: int
+    basis: Basis
+
+
 def _h(config: dict, *keys: str) -> int | None:
     """First present int field among keys (walks nested dicts for clip-style)."""
     for key in keys:
@@ -145,41 +163,132 @@ def _h(config: dict, *keys: str) -> int | None:
     return None
 
 
+# Named fallbacks owned by the Whisper rule, not shared arithmetic.
+_WHISPER_DEFAULT_VOCAB = 51865
+_WHISPER_DEFAULT_MEL_BINS = 80
+# Token/type/position embeddings cost 4 * vocab * hidden in the generic formula.
+_TOKEN_EMBEDDING_MULTIPLIER = 4
+
+
+def _stack_geometry(config: dict[str, Any]) -> tuple[int, int] | None:
+    """Hidden size and layer count, or None when the config lacks either."""
+    hidden = _h(config, "hidden_size", "d_model", "n_embd")
+    layers = _h(config, "num_hidden_layers", "n_layer", "decoder_layers", "encoder_layers")
+    if hidden is None or layers is None:
+        return None
+    return hidden, layers
+
+
+def _estimate_generic(config: dict[str, Any]) -> tuple[int, Basis] | None:
+    """One encoder/decoder stack plus token/type/position embeddings."""
+    hidden = _h(config, "hidden_size", "d_model", "n_embd")
+    layers = _h(config, "num_hidden_layers", "n_layer", "decoder_layers", "encoder_layers")
+    vocab = _h(config, "vocab_size", "n_vocab")
+    if hidden is None or layers is None:
+        return None
+    base = 12 * hidden * hidden * layers + (vocab or 0) * hidden * _TOKEN_EMBEDDING_MULTIPLIER
+    return base, Basis.FORMULA
+
+
+def _estimate_whisper(config: dict[str, Any]) -> tuple[int, Basis] | None:
+    """Separate encoder and decoder stacks, plus token and mel projections."""
+    geom = _stack_geometry(config)
+    if geom is None:
+        return None
+    hidden, layers = geom
+    vocab = _h(config, "vocab_size", "n_vocab")
+    encoder_layers = _h(config, "encoder_layers", "num_hidden_layers") or layers
+    decoder_layers = _h(config, "decoder_layers") or encoder_layers
+    mel_bins = _h(config, "num_mel_bins")
+    defaulted = False
+    if mel_bins is None:
+        mel_bins = _WHISPER_DEFAULT_MEL_BINS
+        defaulted = True
+    if not vocab:
+        vocab = _WHISPER_DEFAULT_VOCAB
+        defaulted = True
+    base = (
+        12 * hidden * hidden * (encoder_layers + decoder_layers)
+        + vocab * hidden
+        + mel_bins * hidden
+    )
+    return base, Basis.FORMULA_DEFAULTS if defaulted else Basis.FORMULA
+
+
+def _estimate_clip(config: dict[str, Any]) -> tuple[int, Basis] | None:
+    """Two independent vision and text encoders."""
+    geom = _stack_geometry(config)
+    if geom is None:
+        return None
+    hidden, layers = geom
+    vision = config.get("vision_config", {})
+    text = config.get("text_config", {})
+    vision_hidden = _h(vision, "hidden_size") or hidden
+    vision_layers = _h(vision, "num_hidden_layers") or layers
+    text_hidden = _h(text, "hidden_size") or hidden
+    text_layers = _h(text, "num_hidden_layers") or layers
+    vocab = _h(config, "vocab_size", "n_vocab")
+    base = (
+        12 * vision_hidden * vision_hidden * vision_layers
+        + 12 * text_hidden * text_hidden * text_layers
+    )
+    if vocab:
+        base += vocab * text_hidden
+    return base, Basis.FORMULA
+
+
+def _is_whisper(config: dict[str, Any]) -> bool:
+    return "whisper" in (config.get("model_type") or "")
+
+
+def _is_clip(config: dict[str, Any]) -> bool:
+    return "clip" in (config.get("model_type") or "")
+
+
+def _matches_any(config: dict[str, Any]) -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class _Rule:
+    matches: Callable[[dict[str, Any]], bool]
+    estimate: Callable[[dict[str, Any]], tuple[int, Basis] | None]
+
+
+# One rule per family, tried in order. The residual rule is the old shared
+# else branch: BERT, GPT-2, Qwen and any other single-stack architecture.
+_RULES: tuple[_Rule, ...] = (
+    _Rule(_is_whisper, _estimate_whisper),
+    _Rule(_is_clip, _estimate_clip),
+    _Rule(_matches_any, _estimate_generic),
+)
+
+
+def estimate(config: dict[str, Any]) -> Estimate | None:
+    """Estimate parameter count from config geometry.
+
+    Returns the first family rule that applies as an ``Estimate`` carrying
+    the count and the basis for it, or ``None`` when the config does not
+    describe enough geometry to estimate.
+    """
+    for rule in _RULES:
+        if rule.matches(config):
+            result = rule.estimate(config)
+            if result is not None:
+                count, basis = result
+                return Estimate(count, basis)
+    return None
+
+
 def estimate_params(facts: ModelFacts) -> int | None:
     """Order-of-magnitude parameter estimate from config geometry.
 
-    Uses the standard transformer count 12*H^2*L plus embedding tables;
-    returns None when the config has too little information. The estimate
-    is documented as approximate, not a byte-exact count.
+    Thin wrapper over :func:`estimate`, kept as the facts-based entry point;
+    use :func:`estimate` when the basis matters. The estimate is documented
+    as approximate, not a byte-exact count.
     """
-    c = facts.config
-    model_type = facts.model_type or ""
-    hidden = _h(c, "hidden_size", "d_model", "n_embd")
-    layers = _h(c, "num_hidden_layers", "n_layer", "decoder_layers", "encoder_layers")
-    vocab = _h(c, "vocab_size", "n_vocab")
-    if hidden is None or layers is None:
-        return None
-
-    base = 12 * hidden * hidden * layers
-    if "whisper" in model_type:
-        enc = _h(c, "encoder_layers", "num_hidden_layers") or layers
-        dec = _h(c, "decoder_layers") or enc
-        mel = _h(c, "num_mel_bins")
-        if mel is None:
-            mel = 80  # Whisper's standard mel-bin count when the config omits it
-        head = mel * hidden
-        base = 12 * hidden * hidden * (enc + dec) + (vocab or 51865) * hidden + head
-    elif "clip" in model_type:
-        vh = _h(c.get("vision_config", {}), "hidden_size") or hidden
-        vl = _h(c.get("vision_config", {}), "num_hidden_layers") or layers
-        th = _h(c.get("text_config", {}), "hidden_size") or hidden
-        tl = _h(c.get("text_config", {}), "num_hidden_layers") or layers
-        base = 12 * vh * vh * vl + 12 * th * th * tl
-        if vocab:
-            base += vocab * th
-    else:
-        base += (vocab or 0) * hidden * 4  # token/type/position embeddings
-    return base
+    found = estimate(facts.config)
+    return found.count if found is not None else None
 
 
 def detect_license(root: Path | None, declared: str | None) -> str:
