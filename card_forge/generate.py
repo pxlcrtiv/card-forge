@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .core import estimate_params, facts_from, render_card, score_checklist
+from .core import Basis, estimate, facts_from, render_card, score_checklist
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,10 @@ class CardResult:
     checklist_band: str
     checklist_missing: list[str]
     markdown: str
+    # How the parameter count was derived, so the card and JSON can say when
+    # documented formula defaults were used. Optional so existing positional
+    # construction keeps working.
+    params_basis: Basis | None = None
 
     def as_dict(self) -> dict:
         """JSON-ready payload, stable across both config-source adapters."""
@@ -40,6 +44,7 @@ class CardResult:
             "language": self.language,
             "tags": list(self.tags),
             "params_estimated": self.params_estimated,
+            "params_basis": self.params_basis.value if self.params_basis is not None else None,
             "checklist_band": self.checklist_band,
             "checklist_missing": list(self.checklist_missing),
         }
@@ -55,7 +60,9 @@ def generate_card(
 ) -> CardResult:
     """Config source plus metadata in; one finished card result out."""
     facts = facts_from(config, name, license_, language, tags)
-    params = estimate_params(facts)
+    found = estimate(facts.config)
+    params = found.count if found is not None else None
+    basis = found.basis if found is not None else None
     checklist = score_checklist(facts, params)
     task = facts.task_info()
     return CardResult(
@@ -69,5 +76,6 @@ def generate_card(
         params_estimated=params,
         checklist_band=checklist.band,
         checklist_missing=list(checklist.missing),
-        markdown=render_card(facts, params, checklist),
+        markdown=render_card(facts, params, checklist, basis=basis),
+        params_basis=basis,
     )
