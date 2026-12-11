@@ -7,10 +7,13 @@ import json
 from card_forge.cli import FIXTURES, facts_from, load_config, main
 from card_forge.core import (
     ARCH_TASKS,
+    Basis,
     Checklist,
+    Estimate,
     ModelFacts,
     detect_license,
     diff_configs,
+    estimate,
     estimate_params,
     normalize_config,
     render_card,
@@ -159,9 +162,61 @@ def test_generate_card_returns_finished_result():
         "language": "en",
         "tags": ["transformers", "bert"],
         "params_estimated": 4 * 30522 * 128 + 12 * 128 * 128 * 2,
+        "params_basis": "formula",
         "checklist_band": "A",
         "checklist_missing": [],
     }
+
+
+# ---------------------------------------------------------------- estimator basis
+def test_generate_card_reports_formula_defaults_basis():
+    # A Whisper config need not spell out num_mel_bins; when the documented
+    # default is used, the generated card and JSON must say so, not just
+    # "(estimated)".
+    cfg = {k: v for k, v in WHISPER.items() if k != "num_mel_bins"}
+    result = generate_card(cfg, name="whisper-nomel")
+    assert result.params_estimated == 12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384
+    assert result.params_basis is Basis.FORMULA_DEFAULTS
+    assert "**Parameters:** 34,102,656 (estimated with documented defaults)" in result.markdown
+    assert result.as_dict()["params_basis"] == "formula with documented defaults"
+
+
+def test_generate_card_reports_formula_basis_when_no_defaults_used():
+    result = generate_card(BERT, name="bert-tiny")
+    assert result.params_basis is Basis.FORMULA
+    assert "**Parameters:** 16,020,480 (estimated)" in result.markdown
+    assert "documented defaults" not in result.markdown
+    assert result.as_dict()["params_basis"] == "formula"
+
+
+def test_generate_card_takes_basis_from_rich_estimate(monkeypatch):
+    # The facade must take the basis from the rich estimate, not re-derive a
+    # count alone: same number, different basis, must still surface it.
+    real = estimate(BERT)
+    monkeypatch.setattr(
+        "card_forge.generate.estimate",
+        lambda config: Estimate(real.count, Basis.FORMULA_DEFAULTS),
+    )
+    result = generate_card(BERT, name="bert-tiny")
+    assert result.params_estimated == real.count
+    assert result.params_basis is Basis.FORMULA_DEFAULTS
+    assert "documented defaults" in result.markdown
+
+
+def test_render_card_labels_documented_defaults():
+    facts = bert_facts()
+    checklist = score_checklist(facts, estimate_params(facts))
+    card = render_card(facts, estimate_params(facts), checklist, basis=Basis.FORMULA_DEFAULTS)
+    assert "**Parameters:** 16,020,480 (estimated with documented defaults)" in card
+
+
+def test_cli_generate_json_reports_params_basis(tmp_path, capsys):
+    cfg = {k: v for k, v in WHISPER.items() if k != "num_mel_bins"}
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    assert main(["generate", str(tmp_path), "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["params_estimated"] == 12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384
+    assert payload["params_basis"] == "formula with documented defaults"
 
 
 def test_cli_generate_whisper_config_without_mel_bins(tmp_path, capsys):
@@ -169,7 +224,7 @@ def test_cli_generate_whisper_config_without_mel_bins(tmp_path, capsys):
     (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     assert main(["generate", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    assert "**Parameters:** 34,102,656 (estimated)" in out
+    assert "**Parameters:** 34,102,656 (estimated with documented defaults)" in out
     assert "automatic-speech-recognition" in out
 
 

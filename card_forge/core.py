@@ -281,11 +281,12 @@ def estimate(config: dict[str, Any]) -> Estimate | None:
 
 
 def estimate_params(facts: ModelFacts) -> int | None:
-    """Order-of-magnitude parameter estimate from config geometry.
+    """Return only the count from an estimate.
 
-    Thin wrapper over :func:`estimate`, kept as the facts-based entry point;
-    use :func:`estimate` when the basis matters. The estimate is documented
-    as approximate, not a byte-exact count.
+    Deprecated: the basis is part of the estimate contract, so callers that
+    care how a count was derived should use :func:`estimate`. Kept as a thin
+    compatibility wrapper so existing importers keep working; the generation
+    facade no longer uses it and no longer drops the basis.
     """
     found = estimate(facts.config)
     return found.count if found is not None else None
@@ -337,8 +338,28 @@ def score_checklist(facts: ModelFacts, params: int | None) -> Checklist:
     return Checklist(band=band, missing=missing)
 
 
-def render_card(facts: ModelFacts, params: int | None, checklist: Checklist) -> str:
-    """Deterministic markdown model card (no timestamps)."""
+def _params_line(params: int | None, basis: Basis | None) -> str:
+    """Format a parameter count, qualifying it with its basis when known."""
+    if not params:
+        # Keeps the previous rendering for a falsy count (0 or None).
+        return "not estimable from config"
+    if basis is Basis.FORMULA_DEFAULTS:
+        return f"{params:,} (estimated with documented defaults)"
+    return f"{params:,} (estimated)"
+
+
+def render_card(
+    facts: ModelFacts,
+    params: int | None,
+    checklist: Checklist,
+    *,
+    basis: Basis | None = None,
+) -> str:
+    """Deterministic markdown model card (no timestamps).
+
+    ``basis`` qualifies the parameter count: when the formula used documented
+    defaults, the line says so instead of a bare ``(estimated)``.
+    """
     task = facts.task_info()
     lines = [
         f"# {facts.name or 'unnamed-model'}",
@@ -347,7 +368,7 @@ def render_card(facts: ModelFacts, params: int | None, checklist: Checklist) -> 
         f"- **Model type:** {facts.model_type or 'unknown'}",
         f"- **Architectures:** {', '.join(facts.architectures) or 'unknown'}",
         f"- **Language:** {facts.language or 'unspecified'}",
-        f"- **Parameters:** {f'{params:,} (estimated)' if params else 'not estimable from config'}",
+        f"- **Parameters:** {_params_line(params, basis)}",
         f"- **Checklist score:** {checklist.band}",
         "",
         "## Intended use",
