@@ -8,12 +8,8 @@ import sys
 from pathlib import Path
 
 from . import __version__, core
-from .core import (
-    ARCH_TASKS,
-    ConfigDiff,
-    diff_configs,
-    render_diff,
-)
+from .core import ARCH_TASKS
+from .diff import diff_configs
 from .generate import generate_card
 
 FIXTURES = Path(__file__).resolve().parent / "data" / "fixtures"
@@ -163,22 +159,12 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_NO_DEP
         d = diff_configs(ca, cb)
         if args.format == "json":
-            print(json.dumps(diff_as_dict(d), indent=2, sort_keys=True))
+            print(json.dumps(d.as_dict(), indent=2, sort_keys=True))
         else:
-            print(render_diff(d))
+            print(d.render_markdown())
         return EXIT_OK
 
     return EXIT_ERROR
-
-
-def diff_as_dict(d: ConfigDiff) -> dict:
-    return {
-        "a": d.a_name,
-        "b": d.b_name,
-        "changed": {k: {"old": old, "new": new} for k, (old, new) in d.changed.items()},
-        "added": d.added,
-        "removed": d.removed,
-    }
 
 
 if __name__ == "__main__":  # pragma: no cover
