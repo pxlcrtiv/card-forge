@@ -12,14 +12,12 @@ from card_forge.core import (
     Estimate,
     ModelFacts,
     detect_license,
-    diff_configs,
     estimate,
     estimate_params,
-    normalize_config,
     render_card,
-    render_diff,
     score_checklist,
 )
+from card_forge.diff import ConfigDiff, diff_configs
 from card_forge.generate import generate_card
 
 BERT = load_config(FIXTURES / "bert-tiny-config.json")
@@ -229,9 +227,12 @@ def test_cli_generate_whisper_config_without_mel_bins(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------- diff
-def test_normalize_config_flattens_nested():
-    flat = normalize_config({"a": {"b": 1}, "c": 2})
-    assert flat == {"a.b": 1, "c": 2}
+def test_diff_flattens_nested_keys_to_dotted_paths():
+    a = {"_model_name": "a", "a": {"b": 1}, "c": 2}
+    b = {"_model_name": "b", "a": {"b": 3}, "c": 2}
+    d = diff_configs(a, b)
+    assert d.changed == {"a.b": (1, 3)}
+    assert d.added == [] and d.removed == []
 
 
 def test_diff_detects_changes():
@@ -256,10 +257,36 @@ def test_diff_same_config_is_empty():
     assert d.summary_line().endswith("0 changed, 0 added, 0 removed")
 
 
-def test_render_diff_markdown():
+def test_config_diff_renders_markdown():
     d = diff_configs({"a": 1, "_model_name": "one"}, {"a": 2, "b": 3, "_model_name": "two"})
-    md = render_diff(d)
+    md = d.render_markdown()
     assert "`one` → `two`" in md and "`a`: 1 → 2" in md and "`b`" in md
+
+
+def test_config_diff_as_dict_payload():
+    d = ConfigDiff(
+        a_name="one",
+        b_name="two",
+        added=["b"],
+        removed=["old"],
+        changed={"a": (1, 2)},
+    )
+    assert d.as_dict() == {
+        "a": "one",
+        "b": "two",
+        "changed": {"a": {"old": 1, "new": 2}},
+        "added": ["b"],
+        "removed": ["old"],
+    }
+
+
+def test_core_diff_compatibility_aliases_still_work():
+    from card_forge import core
+
+    d = core.diff_configs({"a": 1, "_model_name": "one"}, {"a": 2, "_model_name": "two"})
+    assert isinstance(d, ConfigDiff)
+    assert "`a`: 1 → 2" in core.render_diff(d)
+    assert core.normalize_config({"a": {"b": 1}, "_ignored": 0}) == {"a.b": 1}
 
 
 # ---------------------------------------------------------------- CLI
