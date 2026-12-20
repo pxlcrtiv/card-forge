@@ -15,6 +15,7 @@ from typing import Any
 # Config diffing lives in card_forge.diff; these names stay importable from
 # core for existing callers.
 from .diff import ConfigDiff, diff_configs, normalize_config
+from .identity import model_name, source_name_of
 
 __all__ = [
     "ARCH_TASKS",
@@ -139,9 +140,8 @@ def facts_from(
     tags: list[str] | None,
 ) -> ModelFacts:
     """Build facts from a config dict and author metadata (one owner)."""
-    cfg_name = str(config.get("_model_name", "unnamed-model"))
     return ModelFacts(
-        name=name or cfg_name,
+        name=model_name(config, author_name=name, source_name=source_name_of(config)),
         config=config,
         license=license_,
         language=language,

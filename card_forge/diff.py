@@ -11,15 +11,21 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from .identity import IDENTITY_KEYS, model_name, source_name_of
+
 
 def normalize_config(raw: dict) -> dict:
-    """Flatten nested config dicts to dotted keys for stable diffing."""
+    """Flatten nested config dicts to dotted keys for stable diffing.
+
+    Identity keys are excluded by name, not by an underscore convention, so a
+    config never needs a private key for diffing to work.
+    """
     out: dict[str, object] = {}
 
     def walk(prefix: str, node: dict) -> None:
         for key, value in node.items():
-            if key.startswith("_"):
-                continue  # identity/metadata keys are not model configuration
+            if key in IDENTITY_KEYS:
+                continue
             full = f"{prefix}.{key}" if prefix else str(key)
             if isinstance(value, dict):
                 walk(full, value)
@@ -75,7 +81,10 @@ class ConfigDiff:
 def diff_configs(a: dict, b: dict) -> ConfigDiff:
     """Compare two configs and return one finished diff result."""
     na, nb = normalize_config(a), normalize_config(b)
-    d = ConfigDiff(a_name=str(a.get("_model_name", "a")), b_name=str(b.get("_model_name", "b")))
+    d = ConfigDiff(
+        a_name=model_name(a, source_name=source_name_of(a), default="a"),
+        b_name=model_name(b, source_name=source_name_of(b), default="b"),
+    )
     d.added = sorted(k for k in nb if k not in na)
     d.removed = sorted(k for k in na if k not in nb)
     d.changed = {k: (na[k], nb[k]) for k in na if k in nb and na[k] != nb[k]}
