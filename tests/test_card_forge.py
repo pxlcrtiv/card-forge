@@ -286,7 +286,8 @@ def test_core_diff_compatibility_aliases_still_work():
     d = core.diff_configs({"a": 1, "_model_name": "one"}, {"a": 2, "_model_name": "two"})
     assert isinstance(d, ConfigDiff)
     assert "`a`: 1 → 2" in core.render_diff(d)
-    assert core.normalize_config({"a": {"b": 1}, "_ignored": 0}) == {"a.b": 1}
+    # Identity is excluded by name; other underscore keys are configuration.
+    assert core.normalize_config({"a": {"b": 1}, "_model_name": "x"}) == {"a.b": 1}
 
 
 # ---------------------------------------------------------------- CLI

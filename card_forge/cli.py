@@ -11,25 +11,51 @@ from . import __version__, core
 from .core import ARCH_TASKS
 from .diff import diff_configs
 from .generate import generate_card
+from .identity import LoadedConfig
 
 FIXTURES = Path(__file__).resolve().parent / "data" / "fixtures"
 EXIT_OK, EXIT_NO_DEP, EXIT_ERROR = 0, 2, 1
 
 
-def load_config(path: str | Path) -> dict:
+def _load_source(path: str | Path) -> LoadedConfig:
+    """Load a config file or model directory and the name its source suggests.
+
+    A directory contributes its own name; a config file contributes its stem
+    with a trailing ``-config`` removed, except a bare ``config.json``, which
+    names the model after the containing directory. The name is carried as
+    provenance on the mapping, never written into it.
+    """
     p = Path(path)
     if p.is_dir():
-        p = p / "config.json"
-    if not p.exists():
-        raise FileNotFoundError(f"config not found: {p}")
-    raw = json.loads(p.read_text(encoding="utf-8"))
+        config_path = p / "config.json"
+        source_name = p.name
+    else:
+        config_path = p
+        if p.stem == "config":
+            # A bare config.json inside a model directory still names the
+            # model after that directory, not after the file.
+            source_name = p.parent.name or p.stem
+        else:
+            source_name = p.stem.replace("-config", "")
+    if not config_path.exists():
+        raise FileNotFoundError(f"config not found: {config_path}")
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        raise TypeError(f"{p}: expected a JSON object (config dict)")
-    raw.setdefault("_model_name", p.stem.replace("-config", ""))
-    return raw
+        raise TypeError(f"{config_path}: expected a JSON object (config dict)")
+    return LoadedConfig(raw, source_name)
 
 
-def fetch_hf_config(repo_id: str) -> dict:
+def load_config(path: str | Path) -> LoadedConfig:
+    """Load a config file or model directory, keeping its source name.
+
+    The returned mapping is exactly the JSON that was loaded; the source name
+    rides along as provenance so callers do not have to write a private
+    ``_model_name`` key into the config themselves.
+    """
+    return _load_source(path)
+
+
+def fetch_hf_config(repo_id: str) -> LoadedConfig:
     """Keyless live fetch of a Hub repo's config.json (optional extra)."""
     import importlib.util
 
@@ -43,8 +69,11 @@ def fetch_hf_config(repo_id: str) -> dict:
 
         path = hf_hub_download(repo_id=repo_id, filename="config.json")
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        raw.setdefault("_model_name", repo_id.split("/")[-1])
-        return raw
+        if not isinstance(raw, dict):
+            raise TypeError(f"{repo_id}: expected a JSON object (config dict)")
+        # The repo id is the source's suggestion for the model name; it is
+        # provenance, not a key written into the fetched config.
+        return LoadedConfig(raw, repo_id.split("/")[-1])
     except Exception as exc:  # network/model dependent
         raise RuntimeError(f"failed to fetch {repo_id!r} from the Hub: {exc}") from exc
 
