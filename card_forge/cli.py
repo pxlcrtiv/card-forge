@@ -28,7 +28,9 @@ def _load_source(path: str | Path) -> LoadedConfig:
     p = Path(path)
     if p.is_dir():
         config_path = p / "config.json"
-        source_name = p.name
+        # Resolve so relative targets like "." and ".." name the real directory
+        # instead of yielding an empty or parent-only name.
+        source_name = p.resolve().name or (p.parent.name or p.stem)
     else:
         config_path = p
         if p.stem == "config":
@@ -36,7 +38,9 @@ def _load_source(path: str | Path) -> LoadedConfig:
             # model after that directory, not after the file.
             source_name = p.parent.name or p.stem
         else:
-            source_name = p.stem.replace("-config", "")
+            # Strip only the trailing suffix; other "-config" segments in the
+            # stem are part of the model's name.
+            source_name = p.stem.removesuffix("-config")
     if not config_path.exists():
         raise FileNotFoundError(f"config not found: {config_path}")
     raw = json.loads(config_path.read_text(encoding="utf-8"))

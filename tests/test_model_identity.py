@@ -110,3 +110,30 @@ def test_normalize_config_drops_identity_keys_but_not_other_metadata():
         "a": 1,
         "_ignored": 0,
     }
+
+
+def test_generate_from_relative_dot_target_uses_directory_name(tmp_path, monkeypatch, capsys):
+    model_dir = write_model_dir(tmp_path / "relative-dot-model", BERT_CONFIG)
+    monkeypatch.chdir(model_dir)
+    assert main(["generate", "."]) == 0
+    out = capsys.readouterr().out
+    assert "# relative-dot-model" in out
+    assert "# unnamed-model" not in out
+
+
+def test_generate_from_parent_dotdot_target_uses_parent_directory_name(tmp_path, monkeypatch, capsys):
+    model_dir = write_model_dir(tmp_path / "parent-dotdot-model", BERT_CONFIG)
+    child = model_dir / "child"
+    child.mkdir()
+    monkeypatch.chdir(child)
+    assert main(["generate", ".."]) == 0
+    out = capsys.readouterr().out
+    assert "# parent-dotdot-model" in out
+    assert "# .." not in out
+
+
+def test_load_config_strips_only_trailing_config_suffix(tmp_path):
+    path = tmp_path / "a-config-b-config.json"
+    path.write_text(json.dumps(BERT_CONFIG), encoding="utf-8")
+    assert load_config(path).source_name == "a-config-b"
+    assert generate_card(load_config(path)).name == "a-config-b"
