@@ -7,6 +7,8 @@ import sys
 import types
 from importlib.machinery import ModuleSpec
 
+import pytest
+
 from card_forge.cli import fetch_hf_config, load_config, main
 from card_forge.core import facts_from
 from card_forge.diff import diff_configs, normalize_config
@@ -137,3 +139,30 @@ def test_load_config_strips_only_trailing_config_suffix(tmp_path):
     path.write_text(json.dumps(BERT_CONFIG), encoding="utf-8")
     assert load_config(path).source_name == "a-config-b"
     assert generate_card(load_config(path)).name == "a-config-b"
+
+
+def test_generate_from_parent_relative_config_json_uses_model_directory_name(
+    tmp_path, monkeypatch, capsys
+):
+    # "../config.json" from inside a subdirectory of the model still points at
+    # the model's config.json; the title must name that real directory, not "..".
+    model_dir = write_model_dir(tmp_path / "relative-dotdot-file-model", BERT_CONFIG)
+    work = model_dir / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert main(["generate", "../config.json"]) == 0
+    out = capsys.readouterr().out
+    assert "# relative-dotdot-file-model" in out
+    assert "# .." not in out
+
+
+@pytest.mark.parametrize("relative_path", ["config.json", "./config.json"])
+def test_generate_from_bare_relative_config_json_in_model_dir_uses_directory_name(
+    tmp_path, monkeypatch, capsys, relative_path
+):
+    model_dir = write_model_dir(tmp_path / "bare-relative-config-model", BERT_CONFIG)
+    monkeypatch.chdir(model_dir)
+    assert main(["generate", relative_path]) == 0
+    out = capsys.readouterr().out
+    assert "# bare-relative-config-model" in out
+    assert "# config" not in out

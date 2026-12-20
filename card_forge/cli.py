@@ -32,6 +32,9 @@ def _load_source(path: str | Path) -> LoadedConfig:
         # instead of yielding an empty or parent-only name.
         source_name = p.resolve().name or (p.parent.name or p.stem)
     else:
+        # Resolve first so a relative path like "../model/config.json" names
+        # the real containing directory instead of "." or ".." in the title.
+        p = p.resolve()
         config_path = p
         if p.stem == "config":
             # A bare config.json inside a model directory still names the
