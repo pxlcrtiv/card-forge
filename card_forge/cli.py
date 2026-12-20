@@ -130,77 +130,96 @@ def _load_for_diff(a: str | None, b: str | None, a_hf: str | None, b_hf: str | N
     return load_config(a), load_config(b)
 
 
+# ---------------------------------------------------------------------------
+# Dispatchers (one per sub-command) — each is independently testable
+# ---------------------------------------------------------------------------
+
+def cmd_tasks() -> int:
+    for arch, (task, metrics, _snippet, _lim) in sorted(ARCH_TASKS.items()):
+        print(f"{arch:<42} {task:<32} {metrics}")
+    return EXIT_OK
+
+
+def cmd_demo() -> int:
+    cfg = load_config(FIXTURES / "bert-tiny-config.json")
+    meta = json.loads((FIXTURES / "demo-meta.json").read_text(encoding="utf-8"))
+    result = generate_card(
+        cfg,
+        name=meta.get("name"),
+        license_=meta.get("license"),
+        language=meta.get("language"),
+        tags=meta.get("tags"),
+    )
+    print(result.markdown)
+    return EXIT_OK
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    try:
+        if args.hf:
+            cfg = fetch_hf_config(args.hf)
+        elif args.target:
+            cfg = load_config(args.target)
+        else:
+            cfg = load_config(FIXTURES / "bert-tiny-config.json")
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_NO_DEP
+
+    result = generate_card(
+        cfg,
+        name=args.name,
+        license_=args.license_,
+        language=args.language,
+        tags=args.tag,
+    )
+    if args.format == "json":
+        print(json.dumps(result.as_dict(), indent=2, sort_keys=True))
+    else:
+        if args.out:
+            Path(args.out).write_text(result.markdown, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(result.markdown)
+    return EXIT_OK
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    try:
+        ca, cb = _load_for_diff(args.a, args.b, args.a_hf, args.b_hf)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_NO_DEP
+    d = diff_configs(ca, cb)
+    if args.format == "json":
+        print(json.dumps(d.as_dict(), indent=2, sort_keys=True))
+    else:
+        print(d.render_markdown())
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    if args.command == "tasks":
-        for arch, (task, metrics, _snippet, _lim) in sorted(ARCH_TASKS.items()):
-            print(f"{arch:<42} {task:<32} {metrics}")
-        return EXIT_OK
+    dispatch = {
+        "tasks": cmd_tasks,
+        "demo": cmd_demo,
+        "generate": cmd_generate,
+        "diff": cmd_diff,
+    }
+    handler = dispatch.get(args.command)
+    if handler is None:
+        return EXIT_ERROR
 
-    if args.command == "demo":
-        cfg = load_config(FIXTURES / "bert-tiny-config.json")
-        meta = json.loads((FIXTURES / "demo-meta.json").read_text(encoding="utf-8"))
-        result = generate_card(
-            cfg,
-            name=meta.get("name"),
-            license_=meta.get("license"),
-            language=meta.get("language"),
-            tags=meta.get("tags"),
-        )
-        print(result.markdown)
-        return EXIT_OK
-
-    if args.command == "generate":
-        try:
-            if args.hf:
-                cfg = fetch_hf_config(args.hf)
-            elif args.target:
-                cfg = load_config(args.target)
-            else:
-                cfg = load_config(FIXTURES / "bert-tiny-config.json")
-        except (FileNotFoundError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_ERROR
-        except RuntimeError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_NO_DEP
-
-        declared = args.license_
-        result = generate_card(
-            cfg,
-            name=args.name,
-            license_=declared,
-            language=args.language,
-            tags=args.tag,
-        )
-        if args.format == "json":
-            print(json.dumps(result.as_dict(), indent=2, sort_keys=True))
-        else:
-            if args.out:
-                Path(args.out).write_text(result.markdown, encoding="utf-8")
-                print(f"wrote {args.out}")
-            else:
-                print(result.markdown)
-        return EXIT_OK
-
-    if args.command == "diff":
-        try:
-            ca, cb = _load_for_diff(args.a, args.b, args.a_hf, args.b_hf)
-        except (FileNotFoundError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_ERROR
-        except RuntimeError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_NO_DEP
-        d = diff_configs(ca, cb)
-        if args.format == "json":
-            print(json.dumps(d.as_dict(), indent=2, sort_keys=True))
-        else:
-            print(d.render_markdown())
-        return EXIT_OK
-
-    return EXIT_ERROR
+    if args.command in ("tasks", "demo"):
+        return handler()
+    return handler(args)
 
 
 if __name__ == "__main__":  # pragma: no cover
