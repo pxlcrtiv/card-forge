@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import json
 
-from card_forge.cli import FIXTURES, facts_from, load_config
+from card_forge.cli import FIXTURES, facts_from, load_config, main
 from card_forge.core import (
     ARCH_TASKS,
+    Basis,
     Checklist,
+    Estimate,
     ModelFacts,
     detect_license,
-    diff_configs,
+    estimate,
     estimate_params,
-    normalize_config,
     render_card,
-    render_diff,
     score_checklist,
 )
+from card_forge.diff import ConfigDiff, diff_configs, normalize_config
+from card_forge.generate import generate_card
 
 BERT = load_config(FIXTURES / "bert-tiny-config.json")
 GPT2 = load_config(FIXTURES / "gpt2-tiny-config.json")
@@ -73,6 +75,14 @@ def test_params_whisper_tiny_golden():
     expected = 12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384
     if estimate_params(facts_from(WHISPER, None, None, None, None)) != expected:
         raise AssertionError("whisper-tiny parameter count mismatch")
+
+
+def test_params_whisper_without_num_mel_bins_uses_default():
+    # A Whisper config need not spell out num_mel_bins; the 80-bin default
+    # must be a real fallback, not a key handed to _h as a lookup key.
+    cfg = {k: v for k, v in WHISPER.items() if k != "num_mel_bins"}
+    facts = facts_from(cfg, None, None, None, None)
+    assert estimate_params(facts) == 12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384
 
 
 def test_params_clip_tiny_golden():
@@ -148,11 +158,113 @@ def test_card_render_uses_provided_checklist():
         raise AssertionError("expected 'license' in rendered card")
 
 
+# ---------------------------------------------------------------- generation seam
+def test_generate_card_returns_finished_result():
+    result = generate_card(
+        BERT,
+        name="my-model",
+        license_="MIT",
+        language="en",
+        tags=["transformers", "bert"],
+    )
+    assert result.name == "my-model"
+    assert result.model_type == "bert"
+    assert result.task == "text-classification"
+    assert result.params_estimated == 4 * 30522 * 128 + 12 * 128 * 128 * 2
+    assert result.checklist_band == "A"
+    assert result.checklist_missing == []
+    assert "# my-model" in result.markdown
+    assert "**License:** MIT" in result.markdown
+    assert result.as_dict() == {
+        "name": "my-model",
+        "model_type": "bert",
+        "architectures": ["BertForSequenceClassification"],
+        "task": "text-classification",
+        "license": "MIT",
+        "language": "en",
+        "tags": ["transformers", "bert"],
+        "params_estimated": 4 * 30522 * 128 + 12 * 128 * 128 * 2,
+        "params_basis": "formula",
+        "checklist_band": "A",
+        "checklist_missing": [],
+    }
+
+
+# ---------------------------------------------------------------- estimator basis
+def test_generate_card_reports_formula_defaults_basis():
+    # A Whisper config need not spell out num_mel_bins; when the documented
+    # default is used, the generated card and JSON must say so, not just
+    # "(estimated)".
+    cfg = {k: v for k, v in WHISPER.items() if k != "num_mel_bins"}
+    result = generate_card(cfg, name="whisper-nomel")
+    assert result.params_estimated == 12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384
+    assert result.params_basis is Basis.FORMULA_DEFAULTS
+    assert "**Parameters:** 34,102,656 (estimated with documented defaults)" in result.markdown
+    assert result.as_dict()["params_basis"] == "formula with documented defaults"
+
+
+def test_generate_card_reports_formula_basis_when_no_defaults_used():
+    result = generate_card(BERT, name="bert-tiny")
+    assert result.params_basis is Basis.FORMULA
+    assert "**Parameters:** 16,020,480 (estimated)" in result.markdown
+    assert "documented defaults" not in result.markdown
+    assert result.as_dict()["params_basis"] == "formula"
+
+
+def test_generate_card_takes_basis_from_rich_estimate(monkeypatch):
+    # The facade must take the basis from the rich estimate, not re-derive a
+    # count alone: same number, different basis, must still surface it.
+    real = estimate(BERT)
+    monkeypatch.setattr(
+        "card_forge.generate.estimate",
+        lambda config: Estimate(real.count, Basis.FORMULA_DEFAULTS),
+    )
+    result = generate_card(BERT, name="bert-tiny")
+    assert result.params_estimated == real.count
+    assert result.params_basis is Basis.FORMULA_DEFAULTS
+    assert "documented defaults" in result.markdown
+
+
+def test_render_card_labels_documented_defaults():
+    facts = bert_facts()
+    checklist = score_checklist(facts, estimate_params(facts))
+    card = render_card(facts, estimate_params(facts), checklist, basis=Basis.FORMULA_DEFAULTS)
+    assert "**Parameters:** 16,020,480 (estimated with documented defaults)" in card
+
+
+def test_cli_generate_json_reports_params_basis(tmp_path, capsys):
+    cfg = {k: v for k, v in WHISPER.items() if k != "num_mel_bins"}
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    assert main(["generate", str(tmp_path), "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["params_estimated"] == 12 * 384 * 384 * 8 + 51865 * 384 + 80 * 384
+    assert payload["params_basis"] == "formula with documented defaults"
+
+
+def test_cli_generate_whisper_config_without_mel_bins(tmp_path, capsys):
+    cfg = {k: v for k, v in WHISPER.items() if k != "num_mel_bins"}
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    assert main(["generate", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "**Parameters:** 34,102,656 (estimated with documented defaults)" in out
+    assert "automatic-speech-recognition" in out
+
+
 # ---------------------------------------------------------------- diff
 def test_normalize_config_flattens_nested():
     flat = normalize_config({"a": {"b": 1}, "c": 2})
     if flat != {"a.b": 1, "c": 2}:
         raise AssertionError("unexpected normalized config")
+
+
+def test_diff_flattens_nested_keys_to_dotted_paths():
+    a = {"_model_name": "a", "a": {"b": 1}, "c": 2}
+    b = {"_model_name": "b", "a": {"b": 3}, "c": 2}
+    d = diff_configs(a, b)
+    if d.changed != {"a.b": (1, 3)}:
+        raise AssertionError("unexpected changed fields")
+    if d.added or d.removed:
+        raise AssertionError("expected no added or removed fields")
 
 
 def test_diff_detects_changes():
@@ -184,15 +296,42 @@ def test_diff_same_config_is_empty():
         raise AssertionError("unexpected summary line")
 
 
-def test_render_diff_markdown():
+def test_config_diff_renders_markdown():
     d = diff_configs({"a": 1, "_model_name": "one"}, {"a": 2, "b": 3, "_model_name": "two"})
-    md = render_diff(d)
+    md = d.render_markdown()
     if "`one` → `two`" not in md:
         raise AssertionError("expected model name transition in diff")
     if "`a`: 1 → 2" not in md:
         raise AssertionError("expected field change in diff")
     if "`b`" not in md:
         raise AssertionError("expected added field in diff")
+
+
+def test_config_diff_as_dict_payload():
+    d = ConfigDiff(
+        a_name="one",
+        b_name="two",
+        added=["b"],
+        removed=["old"],
+        changed={"a": (1, 2)},
+    )
+    assert d.as_dict() == {
+        "a": "one",
+        "b": "two",
+        "changed": {"a": {"old": 1, "new": 2}},
+        "added": ["b"],
+        "removed": ["old"],
+    }
+
+
+def test_core_diff_compatibility_aliases_still_work():
+    from card_forge import core
+
+    d = core.diff_configs({"a": 1, "_model_name": "one"}, {"a": 2, "_model_name": "two"})
+    assert isinstance(d, ConfigDiff)
+    assert "`a`: 1 → 2" in core.render_diff(d)
+    # Identity is excluded by name; other underscore keys are configuration.
+    assert core.normalize_config({"a": {"b": 1}, "_model_name": "x"}) == {"a.b": 1}
 
 
 # ---------------------------------------------------------------- CLI
@@ -363,3 +502,26 @@ def test_cmd_hf_without_dependency(monkeypatch, capsys):
         raise AssertionError("expected exit code 2")
     if "optional dependency" not in capsys.readouterr().err:
         raise AssertionError("expected 'optional dependency' in stderr")
+
+
+def test_cli_generate_does_not_report_detected_license_as_declared(tmp_path, capsys):
+    # A LICENSE.md that mentions MIT must NOT be promoted to an author
+    # declaration: the "declared license" dimension of the checklist measures
+    # what the author declared, not whether a LICENSE file is present.
+    (tmp_path / "LICENSE.md").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    cfg = {
+        "_model_name": "x",
+        "architectures": ["BertForSequenceClassification"],
+        "model_type": "bert",
+        "hidden_size": 128,
+        "num_hidden_layers": 2,
+        "vocab_size": 30522,
+    }
+    (tmp_path / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    if main(["generate", str(tmp_path)]) != 0:
+        raise AssertionError("expected exit code 0")
+    out = capsys.readouterr().out
+    if "**License:** unspecified" not in out:
+        raise AssertionError("expected declared license to stay unspecified")
+    if "**Checklist score:** B" not in out:
+        raise AssertionError("expected band B (15 pts withheld for the missing declaration)")

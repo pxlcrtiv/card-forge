@@ -31,7 +31,7 @@ honest card:
 | What it does | How |
 | --- | --- |
 | Task inference | 11 known `architecture → task` mappings (text-classification, QA, ASR, zero-shot image, text-generation, …) with recommended metrics + usage snippet |
-| Parameter estimate | order-of-magnitude from config geometry (BERT/GPT-2/Whisper/CLIP formulas), labeled `(estimated)` or `not estimable` |
+| Parameter estimate | order-of-magnitude from config geometry (BERT/GPT-2/Whisper/CLIP formulas), labeled `(estimated)` or `not estimable`, plus `estimated with documented defaults` when a documented fallback (e.g. Whisper vocab/mel bins) was used |
 | License | declared field, else LICENSE-file sniffing (10 known licenses), else explicit `unspecified` — never a silent blank |
 | Checklist score | 0–100 documentation completeness with an actionable missing-items list, A–D bands |
 | Config diff | flattened-key diff of two configs (added/removed/changed), metadata keys excluded |
@@ -168,7 +168,7 @@ card-forge demo
 
 ```bash
 pip install -e ".[dev]"
-pytest tests/ -q        # 26 offline, deterministic tests (0.05s)
+pytest tests/ -q        # 54 offline, deterministic tests (0.05s)
 ruff check card_forge tests scripts
 ```
 
