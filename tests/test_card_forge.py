@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from card_forge.cli import FIXTURES, facts_from, load_config, main
 from card_forge.core import (
@@ -204,6 +205,63 @@ def test_resolve_license_sniffs_only_first_4000_bytes(tmp_path):
     verdict = resolve_license(None, tmp_path)
     if verdict.detected == "mit":
         raise AssertionError("LICENSE sniff must read only the first 4000 bytes")
+
+
+def _make_unreadable_license(tmp_path):
+    """Point tmp_path/LICENSE at an unreadable file (or a directory as root)."""
+    license_path = tmp_path / "LICENSE"
+    if os.geteuid() == 0:
+        # Root bypasses mode 000, so use a directory: is_file() then skips it.
+        license_path.mkdir()
+        return license_path
+    license_path.write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    license_path.chmod(0o000)
+    return license_path
+
+
+def _restore_license(license_path):
+    if license_path.is_dir():
+        license_path.rmdir()
+    else:
+        license_path.chmod(0o644)
+
+
+def test_resolve_license_unreadable_license_is_unspecified(tmp_path):
+    from card_forge.license import resolve_license
+
+    license_path = _make_unreadable_license(tmp_path)
+    try:
+        verdict = resolve_license(None, tmp_path)
+        if verdict.display != "unspecified":
+            raise AssertionError(
+                f"expected unspecified for an unreadable LICENSE, got {verdict.display!r}"
+            )
+        if verdict.detected is not None:
+            raise AssertionError("expected no detection from an unreadable LICENSE")
+    finally:
+        _restore_license(license_path)
+
+
+def test_resolve_license_declared_beats_unreadable_license(tmp_path):
+    from card_forge.license import resolve_license
+
+    license_path = _make_unreadable_license(tmp_path)
+    try:
+        verdict = resolve_license("MIT", tmp_path)
+        if verdict.display != "MIT":
+            raise AssertionError(f"expected the declaration to win, got {verdict.display!r}")
+    finally:
+        _restore_license(license_path)
+
+
+def test_generate_card_unreadable_license_is_unspecified(tmp_path):
+    license_path = _make_unreadable_license(tmp_path)
+    try:
+        result = generate_card(_bare_license_cfg("unreadable-license"), source_root=tmp_path)
+    finally:
+        _restore_license(license_path)
+    if result.license != "unspecified":
+        raise AssertionError(f"expected unspecified license, got {result.license!r}")
 
 
 # ---------------------------------------------------------------- checklist + card

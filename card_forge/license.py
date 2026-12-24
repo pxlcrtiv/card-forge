@@ -51,13 +51,17 @@ class LicenseVerdict:
 
 
 def _sniff(root: Path) -> tuple[str, str] | None:
-    """Return ``(license key, file name)`` for the first LICENSE file in root."""
+    """Return ``(license key, file name)`` for the first readable LICENSE file in root."""
     for name in _LICENSE_NAMES:
         path = root / name
         if not path.is_file():
             continue
-        with path.open("rb") as handle:
-            text = handle.read(_SNIFF_BYTES).decode("utf-8", errors="replace").lower()
+        try:
+            with path.open("rb") as handle:
+                text = handle.read(_SNIFF_BYTES).decode("utf-8", errors="replace").lower()
+        except OSError:
+            # Unreadable (e.g. mode 000) or gone: treat it as not sniffed.
+            return None
         for known in KNOWN_LICENSES:
             if _KEY_PATTERNS[known].search(text):
                 return known, name
@@ -74,12 +78,15 @@ def resolve_license(
     Precedence: author declaration, else LICENSE-file sniff, else
     ``"unspecified"``. The detected value is recorded separately so callers
     can keep a declaration distinct from the evidence that filled the gap.
+    A declaration short-circuits the sniff, so no file is read and the
+    declaration is the only truth when it is present.
     """
     value = declared.strip() if isinstance(declared, str) and declared.strip() else None
     root = Path(source_root) if source_root else None
-    sniffed = _sniff(root) if root is not None else None
     if value is not None:
-        return LicenseVerdict(value, sniffed[0] if sniffed is not None else None, value)
+        # The declaration wins; sniffing would only read a file for nothing.
+        return LicenseVerdict(value, None, value)
+    sniffed = _sniff(root) if root is not None else None
     if sniffed is not None:
         key, name = sniffed
         return LicenseVerdict(None, key, f"{key} (detected from {name})")
