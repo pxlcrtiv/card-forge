@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 #: Config key that may carry an explicit model name (legacy/programmatic input).
@@ -18,17 +19,25 @@ UNNAMED_MODEL = "unnamed-model"
 
 
 class LoadedConfig(dict):
-    """A config mapping that also remembers the name its source suggests.
+    """A config mapping that also remembers its source name and root.
 
-    The name is provenance, not configuration: it is not a key in the mapping,
-    so it never appears in diffs or card fields unless a caller asks for it.
+    The name and root are provenance, not configuration: neither is a key in
+    the mapping, so neither appears in diffs or card fields unless a caller
+    asks for it. ``root`` is the directory license sniffing reads (the model
+    directory, or the config file's parent).
     """
 
-    __slots__ = ("source_name",)
+    __slots__ = ("root", "source_name")
 
-    def __init__(self, data: Mapping[str, Any], source_name: str | None = None) -> None:
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        source_name: str | None = None,
+        root: str | Path | None = None,
+    ) -> None:
         super().__init__(data)
         self.source_name = source_name
+        self.root = Path(root) if root is not None else None
 
 
 def source_name_of(config: Mapping[str, Any]) -> str | None:

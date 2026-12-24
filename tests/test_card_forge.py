@@ -113,6 +113,75 @@ def test_license_unknown_flag():
         raise AssertionError("expected declared license to win")
 
 
+# ---------------------------------------------------------------- license provenance
+def _bare_license_cfg(name: str) -> dict:
+    # Minimal config: everything except license/language/tags, so the only
+    # checklist difference under test is the license dimension.
+    return {
+        "_model_name": name,
+        "architectures": ["BertForSequenceClassification"],
+        "model_type": "bert",
+        "hidden_size": 128,
+        "num_hidden_layers": 2,
+        "vocab_size": 30522,
+    }
+
+
+def test_generate_card_falls_back_to_license_file_with_provenance(tmp_path):
+    (tmp_path / "LICENSE.md").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    result = generate_card(_bare_license_cfg("licensed-by-file"), source_root=tmp_path)
+    if result.license != "mit (detected from LICENSE.md)":
+        raise AssertionError(f"expected detected license with provenance, got {result.license!r}")
+    if "mit (detected from LICENSE.md)" not in result.markdown:
+        raise AssertionError("expected the card to show the detected license with provenance")
+    # Detection is evidence, not an author declaration: the checklist's
+    # "declared license" item still withholds its points.
+    if "declared license" not in result.checklist_missing:
+        raise AssertionError("expected the checklist to ask for a declaration")
+    if result.checklist_band != "B":
+        raise AssertionError(f"expected band B, got {result.checklist_band}")
+
+
+def test_generate_card_declared_license_beats_license_file(tmp_path):
+    (tmp_path / "LICENSE").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    result = generate_card(
+        _bare_license_cfg("declared-wins"),
+        license_="Apache-2.0",
+        source_root=tmp_path,
+    )
+    if result.license != "Apache-2.0":
+        raise AssertionError(f"expected declared license to win, got {result.license!r}")
+    if "Apache-2.0" not in result.markdown:
+        raise AssertionError("expected the declared license in the card")
+    if "detected from" in result.markdown:
+        raise AssertionError("declared license should not carry detection provenance")
+    if "declared license" in result.checklist_missing:
+        raise AssertionError("expected the declaration to satisfy the checklist")
+
+
+def test_generate_card_without_license_or_source_root_is_unspecified():
+    result = generate_card(_bare_license_cfg("no-license"))
+    if result.license != "unspecified":
+        raise AssertionError(f"expected unspecified license, got {result.license!r}")
+    if "declared license" not in result.checklist_missing:
+        raise AssertionError("expected the checklist to ask for a license")
+
+
+def test_resolve_license_custom_file_and_empty_declaration(tmp_path):
+    from card_forge.license import resolve_license
+
+    (tmp_path / "LICENSE").write_text("All rights reserved.\n", encoding="utf-8")
+    verdict = resolve_license("", tmp_path)
+    if verdict.declared is not None:
+        raise AssertionError("expected an empty declaration to be ignored")
+    if verdict.detected != "custom (unrecognized)":
+        raise AssertionError(f"expected custom license detection, got {verdict.detected!r}")
+    if verdict.display != "custom (unrecognized) (detected from LICENSE)":
+        raise AssertionError(f"unexpected display: {verdict.display!r}")
+    if resolve_license(None, None).display != "unspecified":
+        raise AssertionError("expected unspecified when there is nothing to resolve")
+
+
 # ---------------------------------------------------------------- checklist + card
 def test_score_checklist_full_meta_is_band_a():
     checklist = score_checklist(bert_facts(), estimate_params(bert_facts()))
@@ -504,10 +573,10 @@ def test_cmd_hf_without_dependency(monkeypatch, capsys):
         raise AssertionError("expected 'optional dependency' in stderr")
 
 
-def test_cli_generate_does_not_report_detected_license_as_declared(tmp_path, capsys):
-    # A LICENSE.md that mentions MIT must NOT be promoted to an author
-    # declaration: the "declared license" dimension of the checklist measures
-    # what the author declared, not whether a LICENSE file is present.
+def test_cli_generate_shows_detected_license_with_provenance_but_not_as_declared(tmp_path, capsys):
+    # A LICENSE.md that mentions MIT is evidence, not an author declaration:
+    # the card shows it with provenance, but the "declared license" checklist
+    # item still withholds its points until the author declares it.
     (tmp_path / "LICENSE.md").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
     cfg = {
         "_model_name": "x",
@@ -521,7 +590,23 @@ def test_cli_generate_does_not_report_detected_license_as_declared(tmp_path, cap
     if main(["generate", str(tmp_path)]) != 0:
         raise AssertionError("expected exit code 0")
     out = capsys.readouterr().out
-    if "**License:** unspecified" not in out:
-        raise AssertionError("expected declared license to stay unspecified")
+    if "**License:** mit (detected from LICENSE.md)" not in out:
+        raise AssertionError("expected detected license with provenance in the card")
     if "**Checklist score:** B" not in out:
         raise AssertionError("expected band B (15 pts withheld for the missing declaration)")
+    if "- [ ] declared license" not in out:
+        raise AssertionError("expected the checklist to ask for a declaration")
+
+
+def test_cli_generate_declared_license_beats_license_file(tmp_path, capsys):
+    (tmp_path / "LICENSE").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    (tmp_path / "config.json").write_text(
+        json.dumps(_bare_license_cfg("declared-wins-cli")), encoding="utf-8"
+    )
+    if main(["generate", str(tmp_path), "--license", "Apache-2.0"]) != 0:
+        raise AssertionError("expected exit code 0")
+    out = capsys.readouterr().out
+    if "**License:** Apache-2.0" not in out:
+        raise AssertionError("expected the declared license to win")
+    if "detected from" in out:
+        raise AssertionError("declared license should not carry detection provenance")

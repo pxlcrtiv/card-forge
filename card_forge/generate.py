@@ -9,8 +9,10 @@ live Hub fetch) remains the caller's adapter at this seam.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from .core import Basis, estimate, facts_from, render_card, score_checklist
+from .license import resolve_license
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,8 @@ class CardResult:
     model_type: str | None
     architectures: list[str]
     task: str | None
+    # The license shown on the card: author declaration, else detected license
+    # with provenance, else "unspecified".
     license: str | None
     language: str | None
     tags: list[str]
@@ -57,25 +61,32 @@ def generate_card(
     license_: str | None = None,
     language: str | None = None,
     tags: list[str] | None = None,
+    source_root: str | Path | None = None,
 ) -> CardResult:
-    """Config source plus metadata in; one finished card result out."""
+    """Config source plus metadata in; one finished card result out.
+
+    ``source_root`` is the directory the license sniff reads (a model
+    directory, or the parent of a config file). When it is omitted there is
+    nothing to sniff, so an undeclared license stays unspecified.
+    """
     facts = facts_from(config, name, license_, language, tags)
+    verdict = resolve_license(license_, source_root)
     found = estimate(facts.config)
     params = found.count if found is not None else None
     basis = found.basis if found is not None else None
-    checklist = score_checklist(facts, params)
+    checklist = score_checklist(facts, params, verdict)
     task = facts.task_info()
     return CardResult(
         name=facts.name,
         model_type=facts.model_type,
         architectures=facts.architectures,
         task=task[0] if task else None,
-        license=facts.license,
+        license=verdict.display,
         language=facts.language,
         tags=list(facts.tags),
         params_estimated=params,
         checklist_band=checklist.band,
         checklist_missing=list(checklist.missing),
-        markdown=render_card(facts, params, checklist, basis=basis),
+        markdown=render_card(facts, params, checklist, basis=basis, license_verdict=verdict),
         params_basis=basis,
     )

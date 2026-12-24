@@ -31,11 +31,13 @@ def _load_source(path: str | Path) -> LoadedConfig:
         # Resolve so relative targets like "." and ".." name the real directory
         # instead of yielding an empty or parent-only name.
         source_name = p.resolve().name or (p.parent.name or p.stem)
+        root = p.resolve()
     else:
         # Resolve first so a relative path like "../model/config.json" names
         # the real containing directory instead of "." or ".." in the title.
         p = p.resolve()
         config_path = p
+        root = p.parent
         if p.stem == "config":
             # A bare config.json inside a model directory still names the
             # model after that directory, not after the file.
@@ -49,7 +51,7 @@ def _load_source(path: str | Path) -> LoadedConfig:
     raw = json.loads(config_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError(f"{config_path}: expected a JSON object (config dict)")
-    return LoadedConfig(raw, source_name)
+    return LoadedConfig(raw, source_name, root=root)
 
 
 def load_config(path: str | Path) -> LoadedConfig:
@@ -149,6 +151,7 @@ def cmd_demo() -> int:
         license_=meta.get("license"),
         language=meta.get("language"),
         tags=meta.get("tags"),
+        source_root=cfg.root,
     )
     print(result.markdown)
     return EXIT_OK
@@ -175,6 +178,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         license_=args.license_,
         language=args.language,
         tags=args.tag,
+        source_root=cfg.root,
     )
     if args.format == "json":
         print(json.dumps(result.as_dict(), indent=2, sort_keys=True))
