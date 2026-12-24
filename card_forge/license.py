@@ -8,6 +8,7 @@ author declared, not what a file happens to contain.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,14 @@ KNOWN_LICENSES: tuple[str, ...] = (
 #: File names sniffed, in priority order.
 _LICENSE_NAMES: tuple[str, ...] = ("LICENSE", "LICENSE.md", "LICENSE.txt")
 
+#: Only this many leading bytes of a LICENSE file are sniffed.
+_SNIFF_BYTES = 4000
+
+#: Each key must stand alone as a token: not preceded or followed by a letter or digit.
+_KEY_PATTERNS: dict[str, re.Pattern[str]] = {
+    key: re.compile(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])") for key in KNOWN_LICENSES
+}
+
 #: Values that count as no usable declaration.
 _NON_DECLARATIONS = frozenset({"unspecified", "custom (unrecognized)"})
 
@@ -47,9 +56,10 @@ def _sniff(root: Path) -> tuple[str, str] | None:
         path = root / name
         if not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")[:4000].lower()
+        with path.open("rb") as handle:
+            text = handle.read(_SNIFF_BYTES).decode("utf-8", errors="replace").lower()
         for known in KNOWN_LICENSES:
-            if known in text:
+            if _KEY_PATTERNS[known].search(text):
                 return known, name
         return "custom (unrecognized)", name
     return None

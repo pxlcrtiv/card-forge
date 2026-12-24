@@ -182,6 +182,30 @@ def test_resolve_license_custom_file_and_empty_declaration(tmp_path):
         raise AssertionError("expected unspecified when there is nothing to resolve")
 
 
+def test_resolve_license_does_not_match_keys_inside_words(tmp_path):
+    from card_forge.license import resolve_license
+
+    (tmp_path / "LICENSE").write_text(
+        "Permission is hereby denied to submit permit requests.\n"
+        "Do not commit or limit anything.\n",
+        encoding="utf-8",
+    )
+    verdict = resolve_license(None, tmp_path)
+    if verdict.detected == "mit":
+        raise AssertionError("'mit' must not match inside permit/submit/commit/limit")
+    if verdict.detected != "custom (unrecognized)":
+        raise AssertionError(f"expected custom license detection, got {verdict.detected!r}")
+
+
+def test_resolve_license_sniffs_only_first_4000_bytes(tmp_path):
+    from card_forge.license import resolve_license
+
+    (tmp_path / "LICENSE").write_bytes(b"x" * 4000 + b" MIT License\n")
+    verdict = resolve_license(None, tmp_path)
+    if verdict.detected == "mit":
+        raise AssertionError("LICENSE sniff must read only the first 4000 bytes")
+
+
 # ---------------------------------------------------------------- checklist + card
 def test_score_checklist_full_meta_is_band_a():
     checklist = score_checklist(bert_facts(), estimate_params(bert_facts()))
