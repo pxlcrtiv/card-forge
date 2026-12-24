@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from card_forge.cli import FIXTURES, facts_from, load_config, main
 from card_forge.core import (
@@ -111,6 +112,156 @@ def test_license_unknown_flag():
         raise AssertionError("expected 'unspecified' license")
     if detect_license(None, "Apache-2.0") != "Apache-2.0":
         raise AssertionError("expected declared license to win")
+
+
+# ---------------------------------------------------------------- license provenance
+def _bare_license_cfg(name: str) -> dict:
+    # Minimal config: everything except license/language/tags, so the only
+    # checklist difference under test is the license dimension.
+    return {
+        "_model_name": name,
+        "architectures": ["BertForSequenceClassification"],
+        "model_type": "bert",
+        "hidden_size": 128,
+        "num_hidden_layers": 2,
+        "vocab_size": 30522,
+    }
+
+
+def test_generate_card_falls_back_to_license_file_with_provenance(tmp_path):
+    (tmp_path / "LICENSE.md").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    result = generate_card(_bare_license_cfg("licensed-by-file"), source_root=tmp_path)
+    if result.license != "mit (detected from LICENSE.md)":
+        raise AssertionError(f"expected detected license with provenance, got {result.license!r}")
+    if "mit (detected from LICENSE.md)" not in result.markdown:
+        raise AssertionError("expected the card to show the detected license with provenance")
+    # Detection is evidence, not an author declaration: the checklist's
+    # "declared license" item still withholds its points.
+    if "declared license" not in result.checklist_missing:
+        raise AssertionError("expected the checklist to ask for a declaration")
+    if result.checklist_band != "B":
+        raise AssertionError(f"expected band B, got {result.checklist_band}")
+
+
+def test_generate_card_declared_license_beats_license_file(tmp_path):
+    (tmp_path / "LICENSE").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    result = generate_card(
+        _bare_license_cfg("declared-wins"),
+        license_="Apache-2.0",
+        source_root=tmp_path,
+    )
+    if result.license != "Apache-2.0":
+        raise AssertionError(f"expected declared license to win, got {result.license!r}")
+    if "Apache-2.0" not in result.markdown:
+        raise AssertionError("expected the declared license in the card")
+    if "detected from" in result.markdown:
+        raise AssertionError("declared license should not carry detection provenance")
+    if "declared license" in result.checklist_missing:
+        raise AssertionError("expected the declaration to satisfy the checklist")
+
+
+def test_generate_card_without_license_or_source_root_is_unspecified():
+    result = generate_card(_bare_license_cfg("no-license"))
+    if result.license != "unspecified":
+        raise AssertionError(f"expected unspecified license, got {result.license!r}")
+    if "declared license" not in result.checklist_missing:
+        raise AssertionError("expected the checklist to ask for a license")
+
+
+def test_resolve_license_custom_file_and_empty_declaration(tmp_path):
+    from card_forge.license import resolve_license
+
+    (tmp_path / "LICENSE").write_text("All rights reserved.\n", encoding="utf-8")
+    verdict = resolve_license("", tmp_path)
+    if verdict.declared is not None:
+        raise AssertionError("expected an empty declaration to be ignored")
+    if verdict.detected != "custom (unrecognized)":
+        raise AssertionError(f"expected custom license detection, got {verdict.detected!r}")
+    if verdict.display != "custom (unrecognized) (detected from LICENSE)":
+        raise AssertionError(f"unexpected display: {verdict.display!r}")
+    if resolve_license(None, None).display != "unspecified":
+        raise AssertionError("expected unspecified when there is nothing to resolve")
+
+
+def test_resolve_license_does_not_match_keys_inside_words(tmp_path):
+    from card_forge.license import resolve_license
+
+    (tmp_path / "LICENSE").write_text(
+        "Permission is hereby denied to submit permit requests.\n"
+        "Do not commit or limit anything.\n",
+        encoding="utf-8",
+    )
+    verdict = resolve_license(None, tmp_path)
+    if verdict.detected == "mit":
+        raise AssertionError("'mit' must not match inside permit/submit/commit/limit")
+    if verdict.detected != "custom (unrecognized)":
+        raise AssertionError(f"expected custom license detection, got {verdict.detected!r}")
+
+
+def test_resolve_license_sniffs_only_first_4000_bytes(tmp_path):
+    from card_forge.license import resolve_license
+
+    (tmp_path / "LICENSE").write_bytes(b"x" * 4000 + b" MIT License\n")
+    verdict = resolve_license(None, tmp_path)
+    if verdict.detected == "mit":
+        raise AssertionError("LICENSE sniff must read only the first 4000 bytes")
+
+
+def _make_unreadable_license(tmp_path):
+    """Point tmp_path/LICENSE at an unreadable file (or a directory as root)."""
+    license_path = tmp_path / "LICENSE"
+    if os.geteuid() == 0:
+        # Root bypasses mode 000, so use a directory: is_file() then skips it.
+        license_path.mkdir()
+        return license_path
+    license_path.write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    license_path.chmod(0o000)
+    return license_path
+
+
+def _restore_license(license_path):
+    if license_path.is_dir():
+        license_path.rmdir()
+    else:
+        license_path.chmod(0o644)
+
+
+def test_resolve_license_unreadable_license_is_unspecified(tmp_path):
+    from card_forge.license import resolve_license
+
+    license_path = _make_unreadable_license(tmp_path)
+    try:
+        verdict = resolve_license(None, tmp_path)
+        if verdict.display != "unspecified":
+            raise AssertionError(
+                f"expected unspecified for an unreadable LICENSE, got {verdict.display!r}"
+            )
+        if verdict.detected is not None:
+            raise AssertionError("expected no detection from an unreadable LICENSE")
+    finally:
+        _restore_license(license_path)
+
+
+def test_resolve_license_declared_beats_unreadable_license(tmp_path):
+    from card_forge.license import resolve_license
+
+    license_path = _make_unreadable_license(tmp_path)
+    try:
+        verdict = resolve_license("MIT", tmp_path)
+        if verdict.display != "MIT":
+            raise AssertionError(f"expected the declaration to win, got {verdict.display!r}")
+    finally:
+        _restore_license(license_path)
+
+
+def test_generate_card_unreadable_license_is_unspecified(tmp_path):
+    license_path = _make_unreadable_license(tmp_path)
+    try:
+        result = generate_card(_bare_license_cfg("unreadable-license"), source_root=tmp_path)
+    finally:
+        _restore_license(license_path)
+    if result.license != "unspecified":
+        raise AssertionError(f"expected unspecified license, got {result.license!r}")
 
 
 # ---------------------------------------------------------------- checklist + card
@@ -504,10 +655,10 @@ def test_cmd_hf_without_dependency(monkeypatch, capsys):
         raise AssertionError("expected 'optional dependency' in stderr")
 
 
-def test_cli_generate_does_not_report_detected_license_as_declared(tmp_path, capsys):
-    # A LICENSE.md that mentions MIT must NOT be promoted to an author
-    # declaration: the "declared license" dimension of the checklist measures
-    # what the author declared, not whether a LICENSE file is present.
+def test_cli_generate_shows_detected_license_with_provenance_but_not_as_declared(tmp_path, capsys):
+    # A LICENSE.md that mentions MIT is evidence, not an author declaration:
+    # the card shows it with provenance, but the "declared license" checklist
+    # item still withholds its points until the author declares it.
     (tmp_path / "LICENSE.md").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
     cfg = {
         "_model_name": "x",
@@ -521,7 +672,23 @@ def test_cli_generate_does_not_report_detected_license_as_declared(tmp_path, cap
     if main(["generate", str(tmp_path)]) != 0:
         raise AssertionError("expected exit code 0")
     out = capsys.readouterr().out
-    if "**License:** unspecified" not in out:
-        raise AssertionError("expected declared license to stay unspecified")
+    if "**License:** mit (detected from LICENSE.md)" not in out:
+        raise AssertionError("expected detected license with provenance in the card")
     if "**Checklist score:** B" not in out:
         raise AssertionError("expected band B (15 pts withheld for the missing declaration)")
+    if "- [ ] declared license" not in out:
+        raise AssertionError("expected the checklist to ask for a declaration")
+
+
+def test_cli_generate_declared_license_beats_license_file(tmp_path, capsys):
+    (tmp_path / "LICENSE").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    (tmp_path / "config.json").write_text(
+        json.dumps(_bare_license_cfg("declared-wins-cli")), encoding="utf-8"
+    )
+    if main(["generate", str(tmp_path), "--license", "Apache-2.0"]) != 0:
+        raise AssertionError("expected exit code 0")
+    out = capsys.readouterr().out
+    if "**License:** Apache-2.0" not in out:
+        raise AssertionError("expected the declared license to win")
+    if "detected from" in out:
+        raise AssertionError("declared license should not carry detection provenance")

@@ -156,7 +156,9 @@ card-forge demo
 2. **Infer** — `architecture → task` from `ARCH_TASKS`; parameters from
    config geometry using documented transformer-count formulas
    (`12·H²·L` + embeddings, Whisper enc/dec split, CLIP dual-encoder);
-   license from declaration → `LICENSE` file → `unspecified`.
+   license from declaration → `LICENSE` file → `unspecified`. A sniffed
+   `LICENSE` fills the card with its file as provenance, but it is not a
+   declaration: the checklist's license item still asks the author to declare.
 3. **Score** — checklist points for name, license, task, params,
    architecture, language, tags, and `model_type`; band A–D; missing
    items rendered as a checkbox list for the author.

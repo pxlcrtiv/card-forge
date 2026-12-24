@@ -9,13 +9,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
 # Config diffing lives in card_forge.diff; these names stay importable from
 # core for existing callers.
 from .diff import ConfigDiff, diff_configs, normalize_config
 from .identity import model_name, source_name_of
+from .license import LicenseVerdict, detect_license, resolve_license
 
 __all__ = [
     "ARCH_TASKS",
@@ -23,6 +23,7 @@ __all__ = [
     "Checklist",
     "ConfigDiff",
     "Estimate",
+    "LicenseVerdict",
     "ModelFacts",
     "detect_license",
     "diff_configs",
@@ -32,6 +33,7 @@ __all__ = [
     "normalize_config",
     "render_card",
     "render_diff",
+    "resolve_license",
     "score_checklist",
 ]
 
@@ -98,11 +100,6 @@ ARCH_TASKS: dict[str, tuple[str, str, str, str]] = {
         "Chat variants are alignment-tuned: benchmark refusal behavior and harmful-content handling as features.",
     ),
 }
-
-_KNOWN_LICENSES = (
-    "apache-2.0", "mit", "bsd-3-clause", "bsd-2-clause", "cc-by-4.0",
-    "cc-by-sa-4.0", "cc-by-nc-4.0", "lgpl-3.0", "gpl-3.0", "mozilla-2.0",
-)
 
 
 @dataclass
@@ -313,29 +310,39 @@ def estimate_params(facts: ModelFacts) -> int | None:
     return found.count if found is not None else None
 
 
-def detect_license(root: Path | None, declared: str | None) -> str:
-    """License truth = declared field, else LICENSE file sniff, else unknown."""
-    if declared:
-        return declared.strip()
-    if root:
-        for name in ("LICENSE", "LICENSE.md", "LICENSE.txt"):
-            lic_path = root / name
-            if lic_path.exists():
-                text = lic_path.read_text(encoding="utf-8", errors="replace")[:4000].lower()
-                for known in _KNOWN_LICENSES:
-                    if known in text:
-                        return known
-                return "custom (unrecognized)"
-    return "unspecified"
+def _resolve_for_license(
+    license_verdict: LicenseVerdict | None,
+    facts: ModelFacts,
+) -> LicenseVerdict:
+    """Use the verdict when given, else treat ``facts.license`` as a bare declaration."""
+    if license_verdict is not None:
+        return license_verdict
+    declared = facts.license or None
+    return LicenseVerdict(declared, None, declared or "unspecified")
 
 
-def score_checklist(facts: ModelFacts, params: int | None) -> Checklist:
-    """0-100 documentation-completeness score with an actionable miss list."""
+def score_checklist(
+    facts: ModelFacts,
+    params: int | None,
+    license_verdict: LicenseVerdict | None = None,
+) -> Checklist:
+    """0-100 documentation-completeness score with an actionable miss list.
+
+    The license item scores the author's declaration, not a sniffed LICENSE
+    file: detection fills the card, but only a declaration satisfies the
+    checklist.
+    """
+    verdict = _resolve_for_license(license_verdict, facts)
+    declared = verdict.declared
     score = 0
     missing: list[str] = []
     sections = [
         (facts.name and facts.name != "unnamed-model", 15, "model name"),
-        (facts.license and facts.license not in ("unspecified", "custom (unrecognized)"), 15, "declared license"),
+        (
+            declared is not None and declared not in ("unspecified", "custom (unrecognized)"),
+            15,
+            "declared license",
+        ),
         (bool(facts.task_info()), 15, "task inference"),
         (params is not None, 15, "parameter estimate"),
         (bool(facts.architectures), 10, "architecture"),
@@ -375,17 +382,21 @@ def render_card(
     checklist: Checklist,
     *,
     basis: Basis | None = None,
+    license_verdict: LicenseVerdict | None = None,
 ) -> str:
     """Deterministic markdown model card (no timestamps).
 
     ``basis`` qualifies the parameter count: when the formula used documented
-    defaults, the line says so instead of a bare ``(estimated)``.
+    defaults, the line says so instead of a bare ``(estimated)``. The license
+    line shows the verdict's display, so a sniffed license appears with its
+    provenance and a declaration wins without it.
     """
+    verdict = _resolve_for_license(license_verdict, facts)
     task = facts.task_info()
     lines = [
         f"# {facts.name or 'unnamed-model'}",
         "",
-        f"- **License:** {facts.license or 'unspecified'}",
+        f"- **License:** {verdict.display}",
         f"- **Model type:** {facts.model_type or 'unknown'}",
         f"- **Architectures:** {', '.join(facts.architectures) or 'unknown'}",
         f"- **Language:** {facts.language or 'unspecified'}",
